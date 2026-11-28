@@ -10,7 +10,8 @@ import {
   listBookings,
   cancelBooking,
   updateBookingStatus,
-  markRepairPaymentReceived
+  markRepairPaymentReceived,
+  archiveBooking
 } from "../controllers/bookingController.js";
 
 const router = Router();
@@ -21,6 +22,7 @@ router.get("/slots", asyncHandler(listAvailableSlots));
 router.use(requireAuth);
 router.get("/", asyncHandler(listBookings));
 router.post("/", requireCustomer, validateBody(bookingSchema), asyncHandler(createRepairBooking));
+router.patch("/:id/archive", allowRoles("admin", "employee", "mechanic"), asyncHandler(archiveBooking));
 router.patch("/:id/cancel", asyncHandler(cancelBooking));
 router.patch(
   "/:id/status",
