@@ -123,6 +123,7 @@ export async function listBookings(req, res) {
 
   if (req.user.role === "customer") query = query.eq("user_id", req.user.id);
   if (req.query.status) query = query.eq("status", req.query.status);
+  if (req.user.role !== "customer") query = query.eq("is_archived", req.query.archived === "true");
 
   const { data, error, count } = await query;
   if (error) {
@@ -135,6 +136,26 @@ export async function listBookings(req, res) {
     data,
     pagination: { page, limit, total: count ?? 0, pages: Math.ceil((count ?? 0) / limit) }
   });
+}
+
+
+export async function archiveBooking(req, res) {
+  const { data: booking, error: lookupError } = await supabase
+    .from("bookings").select("id,status,is_archived").eq("id", req.params.id).maybeSingle();
+  if (lookupError) throw new AppError(500, "Could not retrieve repair booking.");
+  if (!booking) throw new AppError(404, "Repair booking not found.");
+  if (!["completed", "cancelled"].includes(booking.status)) {
+    throw new AppError(409, "Only completed or cancelled repair bookings can be archived.");
+  }
+  if (booking.is_archived) return res.json({ success: true, message: "Repair booking is already archived." });
+  const { error } = await supabase.from("bookings").update({
+    is_archived: true, archived_at: new Date().toISOString(), archived_by: req.user.id
+  }).eq("id", req.params.id);
+  if (error) {
+    console.error("ARCHIVE BOOKING ERROR:", error);
+    throw new AppError(500, "Could not archive repair booking.");
+  }
+  res.json({ success: true, message: "Repair booking archived." });
 }
 
 export async function cancelBooking(req, res) {

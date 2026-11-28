@@ -58,6 +58,7 @@ export async function listOrders(req, res) {
     .range((page - 1) * limit, page * limit - 1);
 
   if (req.query.status) query = query.eq("status", req.query.status);
+  if (req.user.role !== "customer") query = query.eq("is_archived", req.query.archived === "true");
   if (req.user.role === "customer") query = query.eq("user_id", req.user.id);
 
   const { data, error, count } = await query;
@@ -152,6 +153,26 @@ export async function listCustomers(_req, res) {
   }
 
   res.json({ success: true, data });
+}
+
+
+export async function archiveOrder(req, res) {
+  const { data: order, error: lookupError } = await supabase
+    .from("orders").select("id,status,is_archived").eq("id", req.params.id).maybeSingle();
+  if (lookupError) throw new AppError(500, "Could not retrieve order.");
+  if (!order) throw new AppError(404, "Order not found.");
+  if (!["completed", "cancelled"].includes(order.status)) {
+    throw new AppError(409, "Only completed or cancelled orders can be archived.");
+  }
+  if (order.is_archived) return res.json({ success: true, message: "Order is already archived." });
+  const { error } = await supabase.from("orders").update({
+    is_archived: true, archived_at: new Date().toISOString(), archived_by: req.user.id
+  }).eq("id", req.params.id);
+  if (error) {
+    console.error("ARCHIVE ORDER ERROR:", error);
+    throw new AppError(500, "Could not archive order.");
+  }
+  res.json({ success: true, message: "Order archived." });
 }
 
 export async function markOrderRefundCompleted(req, res) {
