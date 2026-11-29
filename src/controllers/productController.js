@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { supabase } from "../config/supabase.js";
 import { AppError } from "../utils/appError.js";
 
@@ -140,7 +141,7 @@ export async function uploadProductImage(req, res) {
     throw new AppError(413, "Product images must be 5 MB or smaller.");
   }
 
-  const path = `products/${crypto.randomUUID()}.${extension}`;
+  const path = `products/${randomUUID()}.${extension}`;
   const { error: uploadError } = await supabase.storage
     .from("product-images")
     .upload(path, buffer, {
