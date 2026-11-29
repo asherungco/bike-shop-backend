@@ -16,11 +16,12 @@ function issueToken(user) {
 
 export async function register(req, res) {
   const { email, password, full_name } = req.validatedBody;
+  const normalizedEmail = email.toLowerCase();
 
   const { data: existing, error: lookupError } = await supabase
     .from("users")
     .select("id")
-    .eq("email", email)
+    .eq("email", normalizedEmail)
     .maybeSingle();
 
   if (lookupError) {
@@ -35,7 +36,7 @@ export async function register(req, res) {
 
   const { data: user, error } = await supabase
     .from("users")
-    .insert({ email, password_hash, full_name, role: "customer" })
+    .insert({ email: normalizedEmail, password_hash, full_name, role: "customer" })
     .select("id,email,full_name,role,created_at")
     .single();
 
@@ -55,11 +56,12 @@ export async function register(req, res) {
 
 export async function login(req, res) {
   const { email, password } = req.validatedBody;
+  const normalizedEmail = email.toLowerCase();
 
   const { data: user, error } = await supabase
     .from("users")
     .select("id,email,full_name,role,password_hash")
-    .eq("email", email)
+    .eq("email", normalizedEmail)
     .maybeSingle();
 
   if (error) {
