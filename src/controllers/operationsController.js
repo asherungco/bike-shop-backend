@@ -161,9 +161,6 @@ export async function deleteOrder(req, res) {
     .from("orders").select("id,status,is_archived").eq("id", req.params.id).maybeSingle();
   if (lookupError) throw new AppError(500, "Could not retrieve order.");
   if (!order) throw new AppError(404, "Order not found.");
-  if (!["completed", "cancelled", "expired"].includes(order.status)) {
-    throw new AppError(409, "Only completed, cancelled, or expired orders can be archived.");
-  }
   if (order.is_archived) return res.json({ success: true, message: "Order is already removed from active orders." });
   const { error } = await supabase.from("orders").update({
     is_archived: true, archived_at: new Date().toISOString(), archived_by: req.user.id
