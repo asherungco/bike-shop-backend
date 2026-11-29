@@ -3,11 +3,15 @@ import {
   register,
   login,
   me,
-  googleLogin
+  googleLogin,
+  listStaff,
+  createStaff,
+  updateStaffRole
 } from "../controllers/authController.js";
 import { requireAuth, allowRoles } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
-import { registerSchema, loginSchema } from "../validators/authSchemas.js";\nimport { z } from "zod";
+import { registerSchema, loginSchema } from "../validators/authSchemas.js";
+import { z } from "zod";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 const router = Router();
