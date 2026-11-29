@@ -148,6 +148,14 @@ export async function deleteBooking(req, res) {
     throw new AppError(409, "Only completed or cancelled repair bookings can be archived.");
   }
   if (booking.is_archived) return res.json({ success: true, message: "Repair booking is already removed from active bookings." });
+  if (["held", "pending", "confirmed", "in_repair", "ready_for_pickup"].includes(booking.status)) {
+    const { error: cancelError } = await supabase.rpc("cancel_repair_booking", {
+      p_booking_id: booking.id,
+      p_actor_id: req.user.id,
+      p_actor_role: req.user.role
+    });
+    if (cancelError) mapBookingError(cancelError);
+  }
   const { error } = await supabase.from("bookings").update({
     is_archived: true, archived_at: new Date().toISOString(), archived_by: req.user.id
   }).eq("id", req.params.id);
