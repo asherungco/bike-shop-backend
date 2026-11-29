@@ -156,23 +156,20 @@ export async function listCustomers(_req, res) {
 }
 
 
-export async function archiveOrder(req, res) {
+export async function deleteOrder(req, res) {
   const { data: order, error: lookupError } = await supabase
     .from("orders").select("id,status,is_archived").eq("id", req.params.id).maybeSingle();
   if (lookupError) throw new AppError(500, "Could not retrieve order.");
   if (!order) throw new AppError(404, "Order not found.");
-  if (!["completed", "cancelled", "expired"].includes(order.status)) {
-    throw new AppError(409, "Only completed, cancelled, or expired orders can be archived.");
-  }
-  if (order.is_archived) return res.json({ success: true, message: "Order is already archived." });
+  if (order.is_archived) return res.json({ success: true, message: "Order is already removed from active orders." });
   const { error } = await supabase.from("orders").update({
     is_archived: true, archived_at: new Date().toISOString(), archived_by: req.user.id
   }).eq("id", req.params.id);
   if (error) {
-    console.error("ARCHIVE ORDER ERROR:", error);
-    throw new AppError(500, "Could not archive order.");
+    console.error("DELETE ORDER ERROR:", error);
+    throw new AppError(500, "Could not remove order from active orders.");
   }
-  res.json({ success: true, message: "Order archived." });
+  res.json({ success: true, message: "Order removed from active orders. Payment and order history are retained." });
 }
 
 export async function markOrderRefundCompleted(req, res) {

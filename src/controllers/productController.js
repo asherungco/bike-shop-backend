@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { supabase } from "../config/supabase.js";
 import { AppError } from "../utils/appError.js";
 
@@ -118,4 +119,94 @@ export async function deactivateProduct(req, res) {
   if (error) throw new AppError(400, error.message);
   if (!data) throw new AppError(404, "Product not found.");
   res.json({ success: true, message: "Product deactivated.", data });
+}
+
+
+export async function uploadProductImage(req, res) {
+  const { image_data: imageData, content_type: contentType, file_name: fileName } = req.body || {};
+  const extensionByType = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/gif": "gif"
+  };
+  const extension = extensionByType[contentType];
+  if (!extension || typeof imageData !== "string" || !imageData.trim()) {
+    throw new AppError(400, "Choose a JPG, PNG, WEBP, or GIF image.");
+  }
+
+  const base64 = imageData.replace(/^data:[^;]+;base64,/, "");
+  const buffer = Buffer.from(base64, "base64");
+  if (!buffer.length || buffer.length > 5 * 1024 * 1024) {
+    throw new AppError(413, "Product images must be 5 MB or smaller.");
+  }
+
+  const path = `products/${randomUUID()}.${extension}`;
+  const { error: uploadError } = await supabase.storage
+    .from("product-images")
+    .upload(path, buffer, {
+      contentType,
+      cacheControl: "3600",
+      upsert: false
+    });
+
+  if (uploadError) {
+    console.error("PRODUCT IMAGE UPLOAD ERROR:", uploadError);
+    throw new AppError(500, "Could not upload the product image. Please try again.");
+  }
+
+  const { data } = supabase.storage.from("product-images").getPublicUrl(path);
+  res.status(201).json({
+    success: true,
+    data: { path, public_url: data.publicUrl, file_name: String(fileName || "").slice(0, 180) }
+  });
+}
+
+export async function deleteProduct(req, res) {
+  const { data: product, error: lookupError } = await supabase
+    .from("products")
+    .select("id,name,is_active")
+    .eq("id", req.params.id)
+    .maybeSingle();
+
+  if (lookupError) throw new AppError(500, "Could not retrieve product.");
+  if (!product) throw new AppError(404, "Product not found.");
+
+  const references = await Promise.all([
+    supabase.from("order_items").select("id", { count: "exact", head: true }).eq("product_id", product.id),
+    supabase.from("cart_items").select("id", { count: "exact", head: true }).eq("product_id", product.id),
+    supabase.from("stock_adjustments").select("id", { count: "exact", head: true }).eq("product_id", product.id)
+  ]);
+
+  const referenceError = references.find((result) => result.error)?.error;
+  if (referenceError) {
+    console.error("PRODUCT DELETE REFERENCE CHECK ERROR:", referenceError);
+    throw new AppError(500, "Could not verify product history before deleting.");
+  }
+
+  const hasHistory = references.some((result) => (result.count || 0) > 0);
+  if (hasHistory) {
+    const { data, error } = await supabase
+      .from("products")
+      .update({ is_active: false })
+      .eq("id", product.id)
+      .select("id,name,is_active")
+      .single();
+
+    if (error) throw new AppError(400, "Could not remove product.");
+    return res.json({
+      success: true,
+      deleted: false,
+      message: "Product removed from the customer shop. Its record is retained because it is linked to order, cart, or inventory history.",
+      data
+    });
+  }
+
+  const { error } = await supabase.from("products").delete().eq("id", product.id);
+  if (error) {
+    console.error("DELETE PRODUCT ERROR:", error);
+    throw new AppError(400, "Could not delete this product.");
+  }
+
+  res.json({ success: true, deleted: true, message: "Product permanently deleted." });
 }
