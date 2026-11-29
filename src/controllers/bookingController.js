@@ -164,6 +164,9 @@ export async function deleteBooking(req, res) {
 }
 
 export async function cancelBooking(req, res) {
+  if (req.user.role === "mechanic") {
+    throw new AppError(403, "Mechanics cannot cancel repair bookings. Ask front-desk staff for assistance.");
+  }
   const { data, error } = await supabase.rpc("cancel_repair_booking", {
     p_booking_id: req.params.id,
     p_actor_id: req.user.id,
@@ -176,6 +179,9 @@ export async function cancelBooking(req, res) {
 
 export async function updateBookingStatus(req, res) {
   const { status, final_cost_centavos: finalCostCentavos = null } = req.validatedBody;
+  if (req.user.role === "mechanic" && !["in_repair", "ready_for_pickup"].includes(status)) {
+    throw new AppError(403, "Mechanics can only start confirmed repairs or mark active repairs ready for pickup.");
+  }
   const { data, error } = await supabase.rpc("update_repair_booking_status", {
     p_booking_id: req.params.id,
     p_actor_id: req.user.id,
@@ -189,6 +195,9 @@ export async function updateBookingStatus(req, res) {
 }
 
 export async function markRepairPaymentReceived(req, res) {
+  if (req.user.role === "mechanic") {
+    throw new AppError(403, "Repair payments must be recorded by front-desk staff.");
+  }
   const { data, error } = await supabase.rpc("mark_repair_payment_received", {
     p_booking_id: req.params.id,
     p_actor_id: req.user.id,
