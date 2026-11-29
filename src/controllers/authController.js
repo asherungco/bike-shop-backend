@@ -16,11 +16,12 @@ function issueToken(user) {
 
 export async function register(req, res) {
   const { email, password, full_name } = req.validatedBody;
+  const normalizedEmail = email.toLowerCase();
 
   const { data: existing, error: lookupError } = await supabase
     .from("users")
     .select("id")
-    .eq("email", email)
+    .eq("email", normalizedEmail)
     .maybeSingle();
 
   if (lookupError) {
@@ -35,7 +36,7 @@ export async function register(req, res) {
 
   const { data: user, error } = await supabase
     .from("users")
-    .insert({ email, password_hash, full_name, role: "customer" })
+    .insert({ email: normalizedEmail, password_hash, full_name, role: "customer" })
     .select("id,email,full_name,role,created_at")
     .single();
 
@@ -55,11 +56,12 @@ export async function register(req, res) {
 
 export async function login(req, res) {
   const { email, password } = req.validatedBody;
+  const normalizedEmail = email.toLowerCase();
 
   const { data: user, error } = await supabase
     .from("users")
     .select("id,email,full_name,role,password_hash")
-    .eq("email", email)
+    .eq("email", normalizedEmail)
     .maybeSingle();
 
   if (error) {
@@ -170,6 +172,56 @@ export async function googleLogin(req, res) {
       token: issueToken(user)
     }
   });
+}
+
+export async function listStaff(_req, res) {
+  const { data, error } = await supabase
+    .from("users")
+    .select("id,email,full_name,role,created_at")
+    .in("role", ["admin", "employee", "mechanic"])
+    .order("created_at", { ascending: false });
+  if (error) {
+    console.error("LIST STAFF ERROR:", error);
+    throw new AppError(500, "Could not retrieve staff accounts.");
+  }
+  res.json({ success: true, data });
+}
+
+export async function createStaff(req, res) {
+  const { email, password, full_name, role } = req.validatedBody;
+  const normalizedEmail = email.toLowerCase();
+  const { data: existing, error: lookupError } = await supabase
+    .from("users").select("id").eq("email", normalizedEmail).maybeSingle();
+  if (lookupError) throw new AppError(500, "Could not check email availability.");
+  if (existing) throw new AppError(409, "An account with this email already exists.");
+  const password_hash = await bcrypt.hash(password, 12);
+  const { data, error } = await supabase.from("users")
+    .insert({ email: normalizedEmail, password_hash, full_name, role })
+    .select("id,email,full_name,role,created_at").single();
+  if (error) {
+    if (error.code === "23505") throw new AppError(409, "An account with this email already exists.");
+    console.error("CREATE STAFF ERROR:", error);
+    throw new AppError(500, "Could not create staff account.");
+  }
+  res.status(201).json({ success: true, message: "Staff account created.", data });
+}
+
+export async function updateStaffRole(req, res) {
+  const { role } = req.validatedBody;
+  if (req.params.id === req.user.id) throw new AppError(409, "You cannot change your own account role.");
+  const { data: target, error: lookupError } = await supabase
+    .from("users").select("id,role").eq("id", req.params.id).maybeSingle();
+  if (lookupError) throw new AppError(500, "Could not retrieve account.");
+  if (!target) throw new AppError(404, "Account not found.");
+  if (target.role === "admin") throw new AppError(409, "Administrator roles cannot be changed here.");
+  const { data, error } = await supabase.from("users")
+    .update({ role }).eq("id", req.params.id)
+    .select("id,email,full_name,role,created_at").single();
+  if (error) {
+    console.error("UPDATE STAFF ROLE ERROR:", error);
+    throw new AppError(500, "Could not update account role.");
+  }
+  res.json({ success: true, message: "Account role updated.", data });
 }
 
 export async function me(req, res) {
