@@ -51,7 +51,7 @@ export async function listOrders(req, res) {
 
   let query = supabase
     .from("orders")
-    .select("*,order_items(id,product_id,product_name,unit_price_centavos,quantity),payments(id,provider,status,amount_centavos,currency,refund_status),users!orders_user_id_fkey(id,full_name,email)", {
+    .select("*,order_items(id,product_id,product_name,unit_price_centavos,quantity,products(image_url)),payments(id,provider,status,amount_centavos,currency,refund_status),users!orders_user_id_fkey(id,full_name,email)", {
       count: "exact"
     })
     .order("created_at", { ascending: false })
@@ -101,7 +101,7 @@ export async function updateOrderStatus(req, res) {
 export async function listInventory(req, res) {
   const { data, error } = await supabase
     .from("products")
-    .select("id,sku,name,kind,stock_qty,price_centavos,is_active,category_id")
+    .select("id,sku,name,kind,stock_qty,price_centavos,is_active,category_id,image_url")
     .order("name", { ascending: true });
 
   if (error) {
