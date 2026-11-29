@@ -2,9 +2,9 @@ name: Backend validation
 
 on:
   push:
-    branches: [main, feature/customer-shopping-flow]
+    branches: [main, feature/customer-shopping-flow, feature/admin-dashboard]
   pull_request:
-    branches: [main]
+    branches: [main, feature/customer-shopping-flow]
 
 jobs:
   syntax:
