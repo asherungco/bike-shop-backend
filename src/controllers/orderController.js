@@ -53,6 +53,7 @@ export async function listCustomerOrders(req, res) {
     .from("orders")
     .select("*,order_items(id,product_id,product_name,unit_price_centavos,quantity),payments(id,provider,status,amount_centavos,currency,checkout_url,refund_status),order_status_history(id,from_status,to_status,actor_role,created_at)", { count: "exact" })
     .order("created_at", { ascending: false })
+    .order("created_at", { referencedTable: "payments", ascending: false })
     .range((page - 1) * limit, page * limit - 1);
 
   if (req.user.role === "customer") query = query.eq("user_id", req.user.id);
@@ -82,7 +83,8 @@ export async function getOrder(req, res) {
   let query = supabase
     .from("orders")
     .select("*,order_items(id,product_id,product_name,unit_price_centavos,quantity),payments(id,provider,status,amount_centavos,currency,checkout_url,refund_status),order_status_history(id,from_status,to_status,actor_role,created_at)")
-    .eq("id", req.params.id);
+    .eq("id", req.params.id)
+    .order("created_at", { referencedTable: "payments", ascending: false });
 
   if (req.user.role === "customer") query = query.eq("user_id", req.user.id);
 
