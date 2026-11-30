@@ -451,9 +451,10 @@ export async function processPendingMayaWebhooks() {
   try {
     const { data: pending, error } = await supabase
       .from("webhook_events")
-      .select("id, payload, event_id")
+      .select("id, payload, event_id, retry_count")
       .eq("provider", "maya")
       .is("processed_at", null)
+      .lte("next_retry_at", new Date().toISOString())
       .order("received_at", { ascending: true })
       .limit(20);
 
@@ -463,9 +464,31 @@ export async function processPendingMayaWebhooks() {
       try {
         await processMayaWebhookEvent(event);
       } catch (eventError) {
-        // Leave the durable queue row unprocessed so the next poll retries it.
+        // Back off this event so an unmatched/temporarily unavailable payment
+        // cannot occupy every batch and starve newer valid webhook deliveries.
+        const retryCount = Number(event.retry_count || 0);
+        const delaySeconds = Math.min(3600, 60 * (2 ** Math.min(retryCount, 6)));
+        const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString();
+        const { error: retryUpdateError } = await supabase
+          .from("webhook_events")
+          .update({
+            retry_count: retryCount + 1,
+            next_retry_at: nextRetryAt,
+            last_error: String(eventError?.message || "Unknown Maya webhook processing error").slice(0, 2000)
+          })
+          .eq("id", event.id);
+
+        if (retryUpdateError) {
+          console.error("Could not schedule Maya webhook retry:", {
+            eventId: event.event_id,
+            message: retryUpdateError.message
+          });
+        }
+
         console.error("Maya webhook processing will retry:", {
           eventId: event.event_id,
+          retryCount: retryCount + 1,
+          nextRetryAt,
           message: eventError.message
         });
       }
