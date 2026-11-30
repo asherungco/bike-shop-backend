@@ -356,7 +356,7 @@ async function processMayaWebhookEvent(event) {
     { method: "GET" }
   );
 
-  const status = verified.paymentStatus;
+  const status = verified.paymentStatus || verified.status;
   if (!MAYA_PAYMENT_STATUSES.has(status)) {
     await supabase.from("webhook_events")
       .update({ payload: verified, processed_at: new Date().toISOString() })
@@ -497,7 +497,7 @@ export const handleMayaWebhook = async (req, res) => {
   }
 
   const paymentId = incoming.id;
-  const eventType = incoming.paymentStatus || "UNKNOWN";
+  const eventType = incoming.paymentStatus || incoming.status || "UNKNOWN";
   if (!paymentId) {
     return res.status(400).json({
       success: false,
