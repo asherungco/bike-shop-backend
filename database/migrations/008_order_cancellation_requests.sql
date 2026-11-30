@@ -55,7 +55,7 @@ begin
     raise exception 'ORDER_NOT_FOUND';
   end if;
 
-  if v_order.sales_channel <> 'online' or v_order.status not in ('paid', 'processing') then
+  if v_order.sales_channel <> 'online' or v_order.status not in ('paid', 'processing', 'ready') then
     raise exception 'INVALID_TRANSITION';
   end if;
 
@@ -132,7 +132,7 @@ begin
     raise exception 'ORDER_NOT_FOUND';
   end if;
 
-  if v_order.sales_channel <> 'online' or v_order.status not in ('paid', 'processing') then
+  if v_order.sales_channel <> 'online' or v_order.status not in ('paid', 'processing', 'ready') then
     raise exception 'INVALID_CANCELLATION_STATE';
   end if;
 
