@@ -179,6 +179,9 @@ export async function cancelBooking(req, res) {
 
 export async function updateBookingStatus(req, res) {
   const { status, final_cost_centavos: finalCostCentavos = null } = req.validatedBody;
+  if (["in_repair", "ready_for_pickup"].includes(status) && req.user.role !== "mechanic") {
+    throw new AppError(403, "Only mechanics can start repairs or mark repairs ready for pickup.");
+  }
   if (req.user.role === "mechanic" && !["in_repair", "ready_for_pickup"].includes(status)) {
     throw new AppError(403, "Mechanics can only start confirmed repairs or mark active repairs ready for pickup.");
   }
