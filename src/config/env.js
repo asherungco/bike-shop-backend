@@ -14,6 +14,7 @@ const schema = z.object({
   MAYA_PUBLIC_KEY: z.string().min(1),
   MAYA_SECRET_KEY: z.string().min(1),
   MAYA_BASE_URL: z.string().url().default("https://pg-sandbox.paymaya.com"),
+  MAYA_WEBHOOK_CALLBACK_URL: z.string().url().default("https://bike-shop-backend-f5cx.onrender.com/api/payments/webhook"),
   GEMINI_API_KEY: z.string().min(1),
   GEMINI_MODEL: z.string().default("gemini-2.5-flash")
 });
