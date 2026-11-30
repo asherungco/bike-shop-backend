@@ -422,7 +422,7 @@ export async function processPendingMayaWebhooks() {
 export function startMayaWebhookWorker() {
   // Pending rows survive Render restarts and are picked up on the next boot/poll.
   void processPendingMayaWebhooks();
-  const timer = setInterval(() => void processPendingMayaWebhooks(), 5000);
+  const timer = setInterval(() => void processPendingMayaWebhooks(), 15000);
   timer.unref?.();
 }
 
