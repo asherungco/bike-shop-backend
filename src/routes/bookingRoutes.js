@@ -22,7 +22,7 @@ router.get("/slots", asyncHandler(listAvailableSlots));
 router.use(requireAuth);
 router.get("/", asyncHandler(listBookings));
 router.post("/", requireCustomer, validateBody(bookingSchema), asyncHandler(createRepairBooking));
-router.delete("/:id", allowRoles("admin", "employee"), asyncHandler(deleteBooking));
+router.delete("/:id", allowRoles("admin", "employee", "customer"), asyncHandler(deleteBooking));
 router.patch("/:id/cancel", asyncHandler(cancelBooking));
 router.patch(
   "/:id/status",
