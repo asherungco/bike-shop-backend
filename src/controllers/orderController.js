@@ -51,9 +51,10 @@ export async function listCustomerOrders(req, res) {
   const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit || "20", 10)));
   let query = supabase
     .from("orders")
-    .select("*,order_items(id,product_id,product_name,unit_price_centavos,quantity),payments(id,provider,status,amount_centavos,currency,checkout_url,refund_status),order_status_history(id,from_status,to_status,actor_role,created_at)", { count: "exact" })
+    .select("*,order_items(id,product_id,product_name,unit_price_centavos,quantity),payments(id,provider,status,amount_centavos,currency,checkout_url,refund_status),order_status_history(id,from_status,to_status,actor_role,created_at),order_cancellation_requests(id,status,reason,requested_at)", { count: "exact" })
     .order("created_at", { ascending: false })
     .order("created_at", { referencedTable: "payments", ascending: false })
+    .order("requested_at", { referencedTable: "order_cancellation_requests", ascending: false })
     .range((page - 1) * limit, page * limit - 1);
 
   if (req.user.role === "customer") query = query.eq("user_id", req.user.id);
@@ -82,7 +83,7 @@ export async function getOrder(req, res) {
 
   let query = supabase
     .from("orders")
-    .select("*,order_items(id,product_id,product_name,unit_price_centavos,quantity),payments(id,provider,status,amount_centavos,currency,checkout_url,refund_status),order_status_history(id,from_status,to_status,actor_role,created_at)")
+    .select("*,order_items(id,product_id,product_name,unit_price_centavos,quantity),payments(id,provider,status,amount_centavos,currency,checkout_url,refund_status),order_status_history(id,from_status,to_status,actor_role,created_at),order_cancellation_requests(id,status,reason,requested_at)")
     .eq("id", req.params.id)
     .order("created_at", { referencedTable: "payments", ascending: false });
 
@@ -98,33 +99,29 @@ export async function getOrder(req, res) {
   res.json({ success: true, data });
 }
 
-export async function cancelCustomerOrder(req, res) {
-  const { data: order, error: orderError } = await supabase
-    .from("orders")
-    .select("id,status,sales_channel")
-    .eq("id", req.params.id)
-    .eq("user_id", req.user.id)
-    .maybeSingle();
-
-  if (orderError) throw new AppError(500, "Could not load your order.");
-  if (!order) throw new AppError(404, "Order not found.");
-  if (order.status !== "paid" || order.sales_channel !== "online") {
-    throw new AppError(409, "You can only cancel an online order before staff starts processing it.");
-  }
-
-  const { error } = await supabase.rpc("cancel_order", {
-    p_order_id: order.id,
-    p_actor_id: req.user.id,
-    p_actor_role: "customer"
+export async function requestCustomerOrderCancellation(req, res) {
+  const { data, error } = await supabase.rpc("request_order_cancellation", {
+    p_order_id: req.params.id,
+    p_customer_id: req.user.id,
+    p_reason: req.validatedBody.reason
   });
 
   if (error) {
-    console.error("CUSTOMER CANCEL ORDER ERROR:", error);
-    if (String(error.message || "").includes("INVALID_TRANSITION")) {
-      throw new AppError(409, "This order can no longer be cancelled.");
+    console.error("REQUEST ORDER CANCELLATION ERROR:", error);
+    const message = String(error.message || "");
+    if (message.includes("ORDER_NOT_FOUND")) throw new AppError(404, "Order not found.");
+    if (message.includes("INVALID_CANCELLATION_STATE")) {
+      throw new AppError(409, "This order is no longer eligible for a cancellation request.");
     }
-    throw new AppError(400, "Could not cancel this order.");
+    if (message.includes("CANCELLATION_ALREADY_PENDING")) {
+      throw new AppError(409, "A cancellation request is already pending for this order.");
+    }
+    throw new AppError(400, "Could not submit your cancellation request.");
   }
 
-  res.json({ success: true, message: "Order cancelled successfully." });
+  res.status(201).json({
+    success: true,
+    message: "Cancellation request submitted. The shop admin will review it.",
+    data
+  });
 }

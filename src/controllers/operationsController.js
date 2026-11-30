@@ -189,3 +189,44 @@ export async function markOrderRefundCompleted(req, res) {
 
   res.json({ success: true, message: "Refund marked as completed.", data });
 }
+
+export async function listCancellationRequests(_req, res) {
+  const { data, error } = await supabase
+    .from("order_cancellation_requests")
+    .select("id,order_id,customer_id,reason,status,requested_at,reviewed_at,admin_note,orders!order_cancellation_requests_order_id_fkey(id,status,total_centavos,created_at,sales_channel),users!order_cancellation_requests_customer_id_fkey(full_name,email)")
+    .eq("status", "pending")
+    .order("requested_at", { ascending: true });
+
+  if (error) {
+    console.error("LIST CANCELLATION REQUESTS ERROR:", error);
+    throw new AppError(500, "Could not retrieve cancellation requests.");
+  }
+
+  res.json({ success: true, data });
+}
+
+export async function reviewCancellationRequest(req, res) {
+  const { data, error } = await supabase.rpc("review_order_cancellation_request", {
+    p_request_id: req.params.requestId,
+    p_actor_id: req.user.id,
+    p_action: req.validatedBody.action,
+    p_admin_note: req.validatedBody.admin_note ?? null
+  });
+
+  if (error) {
+    console.error("REVIEW CANCELLATION REQUEST ERROR:", error);
+    const message = String(error.message || "");
+    if (message.includes("REQUEST_NOT_FOUND")) throw new AppError(404, "Cancellation request not found.");
+    if (message.includes("REQUEST_ALREADY_REVIEWED")) throw new AppError(409, "This cancellation request has already been reviewed.");
+    if (message.includes("INVALID_TRANSITION")) throw new AppError(409, "The order can no longer be cancelled.");
+    throw new AppError(400, "Could not review the cancellation request.");
+  }
+
+  res.json({
+    success: true,
+    message: req.validatedBody.action === "approve"
+      ? "Cancellation approved. Any required refund is now pending manual processing."
+      : "Cancellation request rejected. The order remains active.",
+    data
+  });
+}

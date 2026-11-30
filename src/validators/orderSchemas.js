@@ -39,3 +39,7 @@ export const checkoutSchema = z.object({
     });
   }
 });
+
+export const cancellationRequestSchema = z.object({
+  reason: z.string().trim().min(5).max(500)
+});
