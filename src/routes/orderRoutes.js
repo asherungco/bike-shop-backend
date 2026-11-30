@@ -2,12 +2,12 @@ import { Router } from "express";
 import { requireAuth, requireCustomer, allowRoles } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
-import { checkoutSchema } from "../validators/orderSchemas.js";
+import { checkoutSchema, cancellationRequestSchema } from "../validators/orderSchemas.js";
 import {
   checkout,
   listCustomerOrders,
   getOrder,
-  cancelCustomerOrder
+  requestCustomerOrderCancellation
 } from "../controllers/orderController.js";
 
 const router = Router();
@@ -28,9 +28,10 @@ router.get(
 );
 
 router.post(
-  "/:id/cancel",
+  "/:id/cancellation-request",
   requireCustomer,
-  asyncHandler(cancelCustomerOrder)
+  validateBody(cancellationRequestSchema),
+  asyncHandler(requestCustomerOrderCancellation)
 );
 
 router.get(
