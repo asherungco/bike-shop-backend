@@ -7,7 +7,8 @@ import {
   checkout,
   listCustomerOrders,
   getOrder,
-  requestCustomerOrderCancellation
+  requestCustomerOrderCancellation,
+  archiveCustomerOrder
 } from "../controllers/orderController.js";
 
 const router = Router();
@@ -33,6 +34,8 @@ router.post(
   validateBody(cancellationRequestSchema),
   asyncHandler(requestCustomerOrderCancellation)
 );
+
+router.delete("/:id", requireCustomer, asyncHandler(archiveCustomerOrder));
 
 router.get(
   "/:id",
