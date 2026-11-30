@@ -49,6 +49,42 @@ async function mayaRequest(path, key, options = {}) {
 }
 
 
+const getMayaWebhookList = async () => {
+  const response = await mayaRequest(
+    "/payments/v1/webhooks",
+    env.MAYA_SECRET_KEY,
+    { method: "GET" }
+  );
+
+  const candidates = [
+    response,
+    response?.data,
+    response?.webhooks,
+    response?.results,
+    response?.data?.webhooks,
+    response?.data?.results
+  ];
+  const webhooks = candidates.find(Array.isArray);
+
+  if (!webhooks) {
+    throw new AppError(
+      502,
+      "Maya returned an unexpected webhook list. Registration could not be verified."
+    );
+  }
+
+  return webhooks;
+};
+
+const getWebhookName = (webhook) =>
+  webhook?.name || webhook?.event || webhook?.eventName;
+
+const getWebhookCallbackUrl = (webhook) =>
+  webhook?.callbackUrl || webhook?.callback_url || webhook?.url;
+
+const getWebhookId = (webhook) =>
+  webhook?.id || webhook?.webhookId;
+
 export const registerMayaWebhooks = async (_req, res) => {
   const callbackUrl = env.MAYA_WEBHOOK_CALLBACK_URL;
   const events = [
@@ -58,53 +94,75 @@ export const registerMayaWebhooks = async (_req, res) => {
     "PAYMENT_CANCELLED"
   ];
 
-  // Maya documents GET /payments/v1/webhooks for reading registrations and
-  // POST for creating them. Check first so retries do not create duplicates.
-  const current = await mayaRequest(
-    "/payments/v1/webhooks",
-    env.MAYA_SECRET_KEY,
-    { method: "GET" }
-  );
-
-  const existing = Array.isArray(current)
-    ? current
-    : current?.data || current?.webhooks || current?.results;
-
-  if (!Array.isArray(existing)) {
-    throw new AppError(502, "Maya returned an unexpected webhook list. No registrations were created.");
-  }
-
+  let existing = await getMayaWebhookList();
   const registered = [];
   const alreadyRegistered = [];
+  const updated = [];
 
   for (const name of events) {
-    const match = existing.find((webhook) =>
-      webhook?.name === name && webhook?.callbackUrl === callbackUrl
-    );
+    let match = existing.find((webhook) => getWebhookName(webhook) === name);
 
-    if (match) {
+    if (!match) {
+      try {
+        await mayaRequest(
+          "/payments/v1/webhooks",
+          env.MAYA_SECRET_KEY,
+          {
+            method: "POST",
+            body: JSON.stringify({ name, callbackUrl })
+          }
+        );
+        registered.push(name);
+        continue;
+      } catch (error) {
+        // Maya returns PY0039 / "Webhook already exists" when this event
+        // was registered outside this endpoint or after a prior partial run.
+        if (!/webhook already exists/i.test(error.message || "")) {
+          throw error;
+        }
+
+        existing = await getMayaWebhookList();
+        match = existing.find((webhook) => getWebhookName(webhook) === name);
+
+        if (!match) {
+          throw new AppError(
+            502,
+            `Maya reports ${name} already exists, but Get Webhooks did not return it. Verify the registration in Maya Manager.`
+          );
+        }
+      }
+    }
+
+    if (getWebhookCallbackUrl(match) === callbackUrl) {
       alreadyRegistered.push(name);
       continue;
     }
 
+    const webhookId = getWebhookId(match);
+    if (!webhookId) {
+      throw new AppError(
+        502,
+        `Maya already has ${name}, but its webhook ID could not be read to verify or update the callback URL.`
+      );
+    }
+
     await mayaRequest(
-      "/payments/v1/webhooks",
+      `/payments/v1/webhooks/${encodeURIComponent(webhookId)}`,
       env.MAYA_SECRET_KEY,
       {
-        method: "POST",
-        body: JSON.stringify({ name, callbackUrl })
+        method: "PUT",
+        body: JSON.stringify({ callbackUrl })
       }
     );
-    registered.push(name);
+    updated.push(name);
   }
 
   return res.status(200).json({
     success: true,
-    message: "Maya Checkout webhooks configured.",
-    data: { callbackUrl, registered, alreadyRegistered }
+    message: "Maya Checkout webhooks configured and verified.",
+    data: { callbackUrl, registered, alreadyRegistered, updated }
   });
 };
-
 export const createMayaCheckout = async (req, res) => {
   const { orderId } = req.params;
 
