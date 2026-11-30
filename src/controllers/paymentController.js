@@ -49,7 +49,7 @@ async function mayaRequest(path, key, options = {}) {
 
 
 export const registerMayaWebhooks = async (_req, res) => {
-  const callbackUrl = `${env.CLIENT_ORIGIN ? "https://bike-shop-backend-f5cx.onrender.com" : ""}/api/payments/webhook`;
+  const callbackUrl = env.MAYA_WEBHOOK_CALLBACK_URL;
   const events = [
     "PAYMENT_SUCCESS",
     "PAYMENT_FAILED",
@@ -57,6 +57,7 @@ export const registerMayaWebhooks = async (_req, res) => {
     "PAYMENT_CANCELLED"
   ];
 
+  // Read existing registrations first so retries do not create duplicates.
   const current = await mayaRequest(
     "/payments/v1/webhooks",
     env.MAYA_SECRET_KEY,
@@ -67,6 +68,7 @@ export const registerMayaWebhooks = async (_req, res) => {
     ? current
     : current?.data || current?.webhooks || current?.results;
 
+  // Fail closed if Maya's response shape is unexpected; do not create duplicates blindly.
   if (!Array.isArray(existing)) {
     throw new AppError(502, "Maya returned an unexpected webhook list. No registrations were created.");
   }
