@@ -21,7 +21,7 @@ app.use(helmet());
 
 app.use(cors({
   origin: env.CLIENT_ORIGIN.split(",").map((origin) => origin.trim()),
-  credentials: false
+  credentials: true
 }));
 
 app.use(express.json({ limit: "8mb" }));
