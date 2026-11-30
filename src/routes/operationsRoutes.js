@@ -2,11 +2,13 @@ import { Router } from "express";
 import { requireAuth, allowRoles } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
-import { posSaleSchema, stockAdjustmentSchema, orderStatusSchema } from "../validators/operationsSchemas.js";
-import { createPosSale, listOrders, updateOrderStatus, listInventory, adjustStock, listCustomers, markOrderRefundCompleted, deleteOrder } from "../controllers/operationsController.js";
+import { posSaleSchema, stockAdjustmentSchema, orderStatusSchema, cancellationReviewSchema } from "../validators/operationsSchemas.js";
+import { createPosSale, listOrders, updateOrderStatus, listInventory, adjustStock, listCustomers, markOrderRefundCompleted, deleteOrder, listCancellationRequests, reviewCancellationRequest } from "../controllers/operationsController.js";
 
 const router = Router();
 router.use(requireAuth);
+router.get("/cancellation-requests", allowRoles("admin"), asyncHandler(listCancellationRequests));
+router.patch("/cancellation-requests/:requestId", allowRoles("admin"), validateBody(cancellationReviewSchema), asyncHandler(reviewCancellationRequest));
 router.get("/orders", allowRoles("admin", "employee", "mechanic"), asyncHandler(listOrders));
 router.get("/customers", allowRoles("admin", "employee", "mechanic"), asyncHandler(listCustomers));
 router.patch("/payments/:paymentId/refund", allowRoles("admin"), asyncHandler(markOrderRefundCompleted));
