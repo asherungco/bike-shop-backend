@@ -68,6 +68,22 @@ function flattenPayload(value, prefix = "", entries = []) {
   return entries;
 }
 
+export function verifyMayaWebhookSignature(payload, signatureHex, nonce, publicKeys) {
+  const flattened = flattenPayload(payload).sort().join("&");
+  const signedMessage = `${flattened}&nonce=${nonce}`;
+
+  return publicKeys.some((publicKey) => {
+    try {
+      const verifier = createVerify("RSA-SHA256");
+      verifier.update(signedMessage);
+      verifier.end();
+      return verifier.verify(publicKey, signatureHex, "hex");
+    } catch {
+      return false;
+    }
+  });
+}
+
 function parseSignatureHeader(header) {
   if (typeof header !== "string") return null;
 
@@ -117,17 +133,5 @@ export function verifyMayaWebhookRequest(
     ? SANDBOX_PUBLIC_KEYS
     : PRODUCTION_PUBLIC_KEYS;
 
-  const flattened = flattenPayload(payload).sort().join("&");
-  const signedMessage = `${flattened}&nonce=${signature.nonce}`;
-
-  return keys.some((publicKey) => {
-    try {
-      const verifier = createVerify("RSA-SHA256");
-      verifier.update(signedMessage);
-      verifier.end();
-      return verifier.verify(publicKey, signature.v1, "hex");
-    } catch {
-      return false;
-    }
-  });
+  return verifyMayaWebhookSignature(payload, signature.v1, signature.nonce, keys);
 }
