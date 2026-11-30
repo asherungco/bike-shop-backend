@@ -375,7 +375,7 @@ async function processMayaWebhookEvent(event) {
   if (!payment) throw new Error(`Local Maya payment record not found for ${paymentId}; will retry.`);
 
   const referenceMatches = verified.requestReferenceNumber === payment.order_id;
-  const verifiedAmount = Math.round(Number(verified.totalAmount?.value) * 100);
+  const verifiedAmount = Math.round(Number(verified.amount ?? verified.totalAmount?.value) * 100);
   const amountMatches =
     Number.isFinite(verifiedAmount) &&
     verifiedAmount === Number(payment.amount_centavos);
