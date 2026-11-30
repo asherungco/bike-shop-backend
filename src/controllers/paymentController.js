@@ -2,6 +2,7 @@
 import { env } from "../config/env.js";
 import { supabase } from "../config/supabase.js";
 import { AppError } from "../utils/appError.js";
+import { verifyMayaWebhookRequest } from "../utils/mayaWebhookSecurity.js";
 
 const mayaUrl = (path) =>
   `${env.MAYA_BASE_URL.replace(/\/+$/, "")}${path}`;
@@ -280,6 +281,21 @@ export const createMayaCheckout = async (req, res) => {
 
 export const handleMayaWebhook = async (req, res) => {
   const incoming = req.body || {};
+  const signature = req.get("X-Maya-Webhook-Signature");
+  const timestamp = req.get("X-Maya-Webhook-Timestamp");
+
+  if (!verifyMayaWebhookRequest(
+    incoming,
+    signature,
+    timestamp,
+    env.MAYA_BASE_URL
+  )) {
+    return res.status(401).json({
+      success: false,
+      message: "Invalid or expired Maya webhook signature."
+    });
+  }
+
   const paymentId = incoming.id;
 
   if (!paymentId) {
