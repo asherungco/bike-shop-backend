@@ -47,6 +47,62 @@ async function mayaRequest(path, key, options = {}) {
   return data;
 }
 
+
+export const registerMayaWebhooks = async (_req, res) => {
+  const callbackUrl = `${env.CLIENT_ORIGIN ? "https://bike-shop-backend-f5cx.onrender.com" : ""}/api/payments/webhook`;
+  const events = [
+    "PAYMENT_SUCCESS",
+    "PAYMENT_FAILED",
+    "PAYMENT_EXPIRED",
+    "PAYMENT_CANCELLED"
+  ];
+
+  const current = await mayaRequest(
+    "/payments/v1/webhooks",
+    env.MAYA_SECRET_KEY,
+    { method: "GET" }
+  );
+
+  const existing = Array.isArray(current)
+    ? current
+    : current?.data || current?.webhooks || current?.results;
+
+  if (!Array.isArray(existing)) {
+    throw new AppError(502, "Maya returned an unexpected webhook list. No registrations were created.");
+  }
+
+  const registered = [];
+  const alreadyRegistered = [];
+
+  for (const name of events) {
+    const match = existing.find((webhook) =>
+      webhook?.name === name &&
+      webhook?.callbackUrl === callbackUrl
+    );
+
+    if (match) {
+      alreadyRegistered.push(name);
+      continue;
+    }
+
+    await mayaRequest(
+      "/payments/v1/webhooks",
+      env.MAYA_SECRET_KEY,
+      {
+        method: "POST",
+        body: JSON.stringify({ name, callbackUrl })
+      }
+    );
+    registered.push(name);
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: "Maya Checkout webhooks are configured.",
+    data: { callbackUrl, registered, alreadyRegistered }
+  });
+};
+
 export const createMayaCheckout = async (req, res) => {
   const { orderId } = req.params;
 
