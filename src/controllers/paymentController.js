@@ -467,7 +467,7 @@ export async function processPendingMayaWebhooks() {
         // Back off this event so an unmatched/temporarily unavailable payment
         // cannot occupy every batch and starve newer valid webhook deliveries.
         const retryCount = Number(event.retry_count || 0);
-        const delaySeconds = Math.min(3600, 15 * (2 ** Math.min(retryCount, 8)));
+        const delaySeconds = Math.min(3600, 60 * (2 ** Math.min(retryCount, 6)));
         const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString();
         const { error: retryUpdateError } = await supabase
           .from("webhook_events")
