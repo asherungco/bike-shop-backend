@@ -279,62 +279,32 @@ export const createMayaCheckout = async (req, res) => {
   });
 };
 
-export const handleMayaWebhook = async (req, res) => {
-  const incoming = req.body || {};
-  const signature = req.get("X-Maya-Webhook-Signature");
-  const timestamp = req.get("X-Maya-Webhook-Timestamp");
+const MAYA_PAYMENT_STATUSES = new Set([
+  "PAYMENT_SUCCESS",
+  "PAYMENT_FAILED",
+  "PAYMENT_EXPIRED",
+  "PAYMENT_CANCELLED"
+]);
 
-  if (!verifyMayaWebhookRequest(
-    incoming,
-    signature,
-    timestamp,
-    env.MAYA_BASE_URL
-  )) {
-    return res.status(401).json({
-      success: false,
-      message: "Invalid or expired Maya webhook signature."
-    });
-  }
-
+async function processMayaWebhookEvent(event) {
+  const incoming = event.payload || {};
   const paymentId = incoming.id;
+  if (!paymentId) throw new Error("Queued Maya webhook has no payment ID.");
 
-  if (!paymentId) {
-    return res.status(400).json({
-      success: false,
-      message: "Missing Maya payment ID."
-    });
-  }
-
-  let verified;
-
-  try {
-    verified = await mayaRequest(
-      `/payments/v1/payments/${encodeURIComponent(paymentId)}`,
-      env.MAYA_SECRET_KEY,
-      { method: "GET" }
-    );
-  } catch (error) {
-    console.error("Maya webhook verification failed:", error.message);
-    return res.status(502).json({
-      success: false,
-      message: "Could not verify Maya payment notification."
-    });
-  }
+  // Maya's GET Payment response is authoritative; never trust the webhook body alone
+  // to mark an order as paid.
+  const verified = await mayaRequest(
+    `/payments/v1/payments/${encodeURIComponent(paymentId)}`,
+    env.MAYA_SECRET_KEY,
+    { method: "GET" }
+  );
 
   const status = verified.paymentStatus;
-  const acceptedStatuses = new Set([
-    "PAYMENT_SUCCESS",
-    "PAYMENT_FAILED",
-    "PAYMENT_EXPIRED",
-    "PAYMENT_CANCELLED"
-  ]);
-
-  if (!acceptedStatuses.has(status)) {
-    return res.status(200).json({
-      success: true,
-      message: "Maya event received; no order action required.",
-      payment_status: status || "unknown"
-    });
+  if (!MAYA_PAYMENT_STATUSES.has(status)) {
+    await supabase.from("webhook_events")
+      .update({ payload: verified, processed_at: new Date().toISOString() })
+      .eq("id", event.id);
+    return;
   }
 
   const { data: payment, error: paymentError } = await supabase
@@ -344,19 +314,8 @@ export const handleMayaWebhook = async (req, res) => {
     .eq("provider_ref", paymentId)
     .maybeSingle();
 
-  if (paymentError) {
-    return res.status(500).json({
-      success: false,
-      message: "Could not find local payment record."
-    });
-  }
-
-  if (!payment) {
-    return res.status(404).json({
-      success: false,
-      message: "Payment record not found."
-    });
-  }
+  if (paymentError) throw paymentError;
+  if (!payment) throw new Error(`Local Maya payment record not found for ${paymentId}; will retry.`);
 
   const referenceMatches = verified.requestReferenceNumber === payment.order_id;
   const verifiedAmount = Math.round(Number(verified.totalAmount?.value) * 100);
@@ -364,34 +323,12 @@ export const handleMayaWebhook = async (req, res) => {
     Number.isFinite(verifiedAmount) &&
     verifiedAmount === Number(payment.amount_centavos);
 
-  const eventId = `${paymentId}:${status}`;
-  const { error: eventError } = await supabase
-    .from("webhook_events")
-    .upsert(
-      {
-        provider: "maya",
-        event_id: eventId,
-        event_type: status,
-        payload: verified
-      },
-      {
-        onConflict: "provider,event_id",
-        ignoreDuplicates: true
-      }
-    );
-
-  if (eventError) {
-    return res.status(500).json({
-      success: false,
-      message: "Could not record Maya webhook event."
-    });
-  }
-
   if (!referenceMatches || !amountMatches) {
-    await supabase
+    const { error: mismatchError } = await supabase
       .from("payments")
       .update({ amount_mismatch: true })
       .eq("id", payment.id);
+    if (mismatchError) throw mismatchError;
 
     console.error("Maya payment mismatch", {
       paymentId,
@@ -401,10 +338,11 @@ export const handleMayaWebhook = async (req, res) => {
       expected: payment.amount_centavos
     });
 
-    return res.status(200).json({
-      success: true,
-      message: "Payment received but flagged for manual reconciliation."
-    });
+    const { error: eventError } = await supabase.from("webhook_events")
+      .update({ payload: verified, processed_at: new Date().toISOString() })
+      .eq("id", event.id);
+    if (eventError) throw eventError;
+    return;
   }
 
   if (status === "PAYMENT_SUCCESS") {
@@ -414,70 +352,131 @@ export const handleMayaWebhook = async (req, res) => {
     );
 
     if (finalizeError || !finalized?.accepted) {
-      console.error("Maya payment finalization failed:", finalizeError || finalized);
-      return res.status(409).json({
-        success: false,
-        message: "Payment was verified, but the order could not be finalized. Manual review is required."
-      });
+      throw finalizeError || new Error("Verified payment could not finalize its order.");
     }
 
     const { error: updatePaymentError } = await supabase
       .from("payments")
       .update({ status: "paid", amount_mismatch: false })
       .eq("id", payment.id);
-
-    if (updatePaymentError) {
-      return res.status(500).json({
-        success: false,
-        message: "Payment was verified and the order was updated, but the payment record could not be updated."
-      });
-    }
+    if (updatePaymentError) throw updatePaymentError;
   } else {
-    const targetStatus =
-      status === "PAYMENT_EXPIRED" ? "expired" : "cancelled";
-
+    const targetStatus = status === "PAYMENT_EXPIRED" ? "expired" : "cancelled";
     const { data: failedOrder, error: failOrderError } = await supabase.rpc(
       "mark_online_order_payment_failed",
-      {
-        p_order_id: payment.order_id,
-        p_target_status: targetStatus
-      }
+      { p_order_id: payment.order_id, p_target_status: targetStatus }
     );
+    if (failOrderError) throw failOrderError;
 
-    if (failOrderError) {
-      console.error("Maya failed-payment order update error:", failOrderError);
-      return res.status(500).json({
-        success: false,
-        message: "Could not update the order after the failed payment."
-      });
-    }
-
-    // Never overwrite a successful payment if a late failure event arrives.
+    // A late failure notification must never downgrade an already-paid order.
     if (failedOrder?.status !== "paid") {
       const localStatus = status === "PAYMENT_EXPIRED" ? "expired" : "failed";
       const { error: updatePaymentError } = await supabase
         .from("payments")
         .update({ status: localStatus, amount_mismatch: false })
         .eq("id", payment.id);
-
-      if (updatePaymentError) {
-        return res.status(500).json({
-          success: false,
-          message: "Could not update payment status."
-        });
-      }
+      if (updatePaymentError) throw updatePaymentError;
     }
   }
 
-  await supabase
-    .from("webhook_events")
-    .update({ processed_at: new Date().toISOString() })
-    .eq("provider", "maya")
-    .eq("event_id", eventId);
+  const { error: eventError } = await supabase.from("webhook_events")
+    .update({ payload: verified, processed_at: new Date().toISOString() })
+    .eq("id", event.id);
+  if (eventError) throw eventError;
+}
 
+let mayaWebhookWorkerRunning = false;
+
+export async function processPendingMayaWebhooks() {
+  if (mayaWebhookWorkerRunning) return;
+  mayaWebhookWorkerRunning = true;
+
+  try {
+    const { data: pending, error } = await supabase
+      .from("webhook_events")
+      .select("id, payload, event_id")
+      .eq("provider", "maya")
+      .is("processed_at", null)
+      .order("received_at", { ascending: true })
+      .limit(20);
+
+    if (error) throw error;
+
+    for (const event of pending || []) {
+      try {
+        await processMayaWebhookEvent(event);
+      } catch (eventError) {
+        // Leave the durable queue row unprocessed so the next poll retries it.
+        console.error("Maya webhook processing will retry:", {
+          eventId: event.event_id,
+          message: eventError.message
+        });
+      }
+    }
+  } catch (error) {
+    console.error("Maya webhook queue poll failed:", error.message);
+  } finally {
+    mayaWebhookWorkerRunning = false;
+  }
+}
+
+export function startMayaWebhookWorker() {
+  // Pending rows survive Render restarts and are picked up on the next boot/poll.
+  void processPendingMayaWebhooks();
+  const timer = setInterval(() => void processPendingMayaWebhooks(), 5000);
+  timer.unref?.();
+}
+
+export const handleMayaWebhook = async (req, res) => {
+  const incoming = req.body || {};
+  const signature = req.get("X-Maya-Webhook-Signature");
+  const timestamp = req.get("X-Maya-Webhook-Timestamp");
+
+  if (!verifyMayaWebhookRequest(incoming, signature, timestamp, env.MAYA_BASE_URL)) {
+    return res.status(401).json({
+      success: false,
+      message: "Invalid or expired Maya webhook signature."
+    });
+  }
+
+  const paymentId = incoming.id;
+  const eventType = incoming.paymentStatus || "UNKNOWN";
+  if (!paymentId) {
+    return res.status(400).json({
+      success: false,
+      message: "Missing Maya payment ID."
+    });
+  }
+
+  // Persist first, then acknowledge. Payment verification and order updates run
+  // from the durable database queue, outside Maya's 5-second acknowledgement window.
+  const { error: queueError } = await supabase
+    .from("webhook_events")
+    .upsert(
+      {
+        provider: "maya",
+        event_id: `${paymentId}:${eventType}`,
+        event_type: eventType,
+        payload: incoming
+      },
+      {
+        onConflict: "provider,event_id",
+        ignoreDuplicates: true
+      }
+    );
+
+  if (queueError) {
+    console.error("Could not persist Maya webhook:", queueError.message);
+    return res.status(503).json({
+      success: false,
+      message: "Webhook could not be safely queued. Maya may retry delivery."
+    });
+  }
+
+  // Wake the worker immediately; the persistent poller also recovers after restarts.
+  void processPendingMayaWebhooks();
   return res.status(200).json({
     success: true,
-    message: "Maya webhook processed.",
-    payment_status: status
+    message: "Maya webhook securely received and queued."
   });
 };
