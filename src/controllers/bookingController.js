@@ -121,7 +121,7 @@ export async function listBookings(req, res) {
     .order("created_at", { ascending: false })
     .range((page - 1) * limit, page * limit - 1);
 
-  if (req.user.role === "customer") query = query.eq("user_id", req.user.id);
+  if (req.user.role === "customer") query = query.eq("user_id", req.user.id).eq("is_archived", false);
   if (req.query.status) query = query.eq("status", req.query.status);
   if (req.user.role !== "customer") query = query.eq("is_archived", req.query.archived === "true");
 
@@ -140,11 +140,18 @@ export async function listBookings(req, res) {
 
 
 export async function deleteBooking(req, res) {
-  const { data: booking, error: lookupError } = await supabase
-    .from("bookings").select("id,status,is_archived").eq("id", req.params.id).maybeSingle();
+  let lookup = supabase.from("bookings").select("id,status,is_archived").eq("id", req.params.id);
+  if (req.user.role === "customer") lookup = lookup.eq("user_id", req.user.id);
+  const { data: booking, error: lookupError } = await lookup.maybeSingle();
   if (lookupError) throw new AppError(500, "Could not retrieve repair booking.");
   if (!booking) throw new AppError(404, "Repair booking not found.");
-  if (booking.is_archived) return res.json({ success: true, message: "Repair booking is already removed from active bookings." });
+  if (booking.is_archived) return res.json({ success: true, message: "Repair booking is already removed from your list." });
+  if (req.user.role === "customer") {
+    if (!["completed", "cancelled", "expired"].includes(booking.status)) throw new AppError(409, "Only completed, cancelled, or expired repair bookings can be removed from your list.");
+    const { error } = await supabase.from("bookings").update({ is_archived: true, archived_at: new Date().toISOString(), archived_by: req.user.id }).eq("id", booking.id).eq("user_id", req.user.id);
+    if (error) throw new AppError(500, "Could not remove this repair booking from your list.");
+    return res.json({ success: true, message: "Repair booking removed from your list. Booking history is retained." });
+  }
   if (["held", "pending", "confirmed", "in_repair", "ready_for_pickup"].includes(booking.status)) {
     const { error: cancelError } = await supabase.rpc("cancel_repair_booking", {
       p_booking_id: booking.id,
