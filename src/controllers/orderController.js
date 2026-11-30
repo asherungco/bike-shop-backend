@@ -54,6 +54,7 @@ export async function listCustomerOrders(req, res) {
     .select("*,order_items(id,product_id,product_name,unit_price_centavos,quantity),payments(id,provider,status,amount_centavos,currency,checkout_url,refund_status),order_status_history(id,from_status,to_status,actor_role,created_at),order_cancellation_requests(id,status,reason,requested_at)", { count: "exact" })
     .order("created_at", { ascending: false })
     .order("created_at", { referencedTable: "payments", ascending: false })
+    .order("requested_at", { referencedTable: "order_cancellation_requests", ascending: false })
     .range((page - 1) * limit, page * limit - 1);
 
   if (req.user.role === "customer") query = query.eq("user_id", req.user.id);
