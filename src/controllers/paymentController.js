@@ -58,51 +58,39 @@ export const registerMayaWebhooks = async (_req, res) => {
     "PAYMENT_CANCELLED"
   ];
 
-  // Read existing registrations first so retries do not create duplicates.
-  const current = await mayaRequest(
-    "/payments/v1/webhooks",
-    env.MAYA_SECRET_KEY,
-    { method: "GET" }
-  );
-
-  const existing = Array.isArray(current)
-    ? current
-    : current?.data || current?.webhooks || current?.results;
-
-  // Fail closed if Maya's response shape is unexpected; do not create duplicates blindly.
-  if (!Array.isArray(existing)) {
-    throw new AppError(502, "Maya returned an unexpected webhook list. No registrations were created.");
-  }
-
+  // Maya documents POST /payments/v1/webhooks for registration; it does not
+  // document a list endpoint. Do not call an unsupported GET endpoint.
   const registered = [];
-  const alreadyRegistered = [];
+  const failed = [];
 
   for (const name of events) {
-    const match = existing.find((webhook) =>
-      webhook?.name === name &&
-      webhook?.callbackUrl === callbackUrl
-    );
-
-    if (match) {
-      alreadyRegistered.push(name);
-      continue;
+    try {
+      await mayaRequest(
+        "/payments/v1/webhooks",
+        env.MAYA_SECRET_KEY,
+        {
+          method: "POST",
+          body: JSON.stringify({ name, callbackUrl })
+        }
+      );
+      registered.push(name);
+    } catch (error) {
+      failed.push({ name, message: error.message });
     }
+  }
 
-    await mayaRequest(
-      "/payments/v1/webhooks",
-      env.MAYA_SECRET_KEY,
-      {
-        method: "POST",
-        body: JSON.stringify({ name, callbackUrl })
-      }
+  if (failed.length) {
+    console.error("Maya webhook registration was incomplete:", failed);
+    throw new AppError(
+      502,
+      `Maya webhook registration was incomplete. Registered: ${registered.join(", ") || "none"}. Failed: ${failed.map((item) => item.name).join(", ")}. Check Maya Manager before retrying to avoid duplicate registrations.`
     );
-    registered.push(name);
   }
 
   return res.status(200).json({
     success: true,
-    message: "Maya Checkout webhooks are configured.",
-    data: { callbackUrl, registered, alreadyRegistered }
+    message: "Maya Checkout webhooks registered.",
+    data: { callbackUrl, registered }
   });
 };
 
