@@ -57,7 +57,7 @@ export async function listCustomerOrders(req, res) {
     .order("requested_at", { referencedTable: "order_cancellation_requests", ascending: false })
     .range((page - 1) * limit, page * limit - 1);
 
-  if (req.user.role === "customer") query = query.eq("user_id", req.user.id);
+  if (req.user.role === "customer") query = query.eq("user_id", req.user.id).eq("is_archived", false);
   if (req.query.status) query = query.eq("status", req.query.status);
 
   const { data, error, count } = await query;
@@ -124,4 +124,22 @@ export async function requestCustomerOrderCancellation(req, res) {
     message: "Cancellation request submitted. The shop admin will review it.",
     data
   });
+}
+
+
+export async function archiveCustomerOrder(req, res) {
+  const { data: order, error: lookupError } = await supabase
+    .from("orders").select("id,status,is_archived").eq("id", req.params.id).eq("user_id", req.user.id).maybeSingle();
+  if (lookupError) throw new AppError(500, "Could not retrieve your order.");
+  if (!order) throw new AppError(404, "Order not found.");
+  if (order.is_archived) return res.json({ success: true, message: "Order already removed from your list." });
+  if (!["completed", "cancelled", "expired"].includes(order.status)) {
+    throw new AppError(409, "Only completed, cancelled, or expired orders can be removed from your list.");
+  }
+  const { error } = await supabase.from("orders").update({ is_archived: true, archived_at: new Date().toISOString(), archived_by: req.user.id }).eq("id", order.id).eq("user_id", req.user.id);
+  if (error) {
+    console.error("CUSTOMER ARCHIVE ORDER ERROR:", error);
+    throw new AppError(500, "Could not remove this order from your list.");
+  }
+  res.json({ success: true, message: "Order removed from your list. Payment and order history are retained." });
 }
