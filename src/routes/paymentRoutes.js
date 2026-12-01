@@ -4,6 +4,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import {
   createMayaCheckout,
   handleMayaWebhook,
+  refreshMayaPaymentStatus,
   registerMayaWebhooks
 } from "../controllers/paymentController.js";
 
@@ -18,6 +19,13 @@ router.post(
   requireAuth,
   requireCustomer,
   asyncHandler(createMayaCheckout)
+);
+
+router.get(
+  "/orders/:orderId/status",
+  requireAuth,
+  requireCustomer,
+  asyncHandler(refreshMayaPaymentStatus)
 );
 
 export default router;

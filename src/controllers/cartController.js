@@ -2,6 +2,16 @@ import { supabase } from "../config/supabase.js";
 import { AppError } from "../utils/appError.js";
 
 async function getActivePendingCheckout(userId) {
+  // Expire stale unpaid orders before deciding whether the customer's cart
+  // should remain locked. This also releases their reserved inventory.
+  const { error: expiryError } = await supabase.rpc("expire_pending_online_orders", {
+    p_user_id: userId
+  });
+  if (expiryError) {
+    console.error("EXPIRE PENDING CART CHECKOUT ERROR:", expiryError);
+    throw new AppError(500, "Could not refresh your pending checkout status.");
+  }
+
   const { data, error } = await supabase
     .from("orders")
     .select("id")

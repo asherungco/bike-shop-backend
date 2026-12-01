@@ -199,6 +199,37 @@ export const createMayaCheckout = async (req, res) => {
     );
   }
 
+  // Reuse an existing active Maya checkout for this order. Creating a second
+  // session while the first can still succeed risks duplicate charges.
+  const { data: existingPayment, error: existingPaymentError } = await supabase
+    .from("payments")
+    .select("provider_ref,checkout_url,status,amount_centavos,currency")
+    .eq("order_id", order.id)
+    .eq("provider", "maya")
+    .eq("status", "pending")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (existingPaymentError) {
+    throw new AppError(500, "Could not check your existing Maya checkout.");
+  }
+
+  if (existingPayment?.provider_ref && existingPayment?.checkout_url) {
+    return res.json({
+      success: true,
+      message: "Your existing Maya checkout is still active.",
+      data: {
+        order_id: order.id,
+        payment_id: existingPayment.provider_ref,
+        checkout_url: existingPayment.checkout_url,
+        amount_centavos: existingPayment.amount_centavos,
+        currency: existingPayment.currency || "PHP",
+        reused: true
+      }
+    });
+  }
+
   const { data: items, error: itemsError } = await supabase
     .from("order_items")
     .select("product_name, unit_price_centavos, quantity")
@@ -366,7 +397,7 @@ async function processMayaWebhookEvent(event) {
 
   const { data: payment, error: paymentError } = await supabase
     .from("payments")
-    .select("id, order_id, amount_centavos, status")
+    .select("id, order_id, amount_centavos, currency, status")
     .eq("provider", "maya")
     .eq("provider_ref", paymentId)
     .maybeSingle();
@@ -379,8 +410,15 @@ async function processMayaWebhookEvent(event) {
   const amountMatches =
     Number.isFinite(verifiedAmount) &&
     verifiedAmount === Number(payment.amount_centavos);
+  const verifiedCurrency = verified.totalAmount?.currency || verified.currency;
+  const currencyMatches =
+    verifiedCurrency === payment.currency &&
+    payment.currency === "PHP";
 
-  if (!referenceMatches || !amountMatches) {
+  const successfulPaymentDetailsMatch =
+    status !== "PAYMENT_SUCCESS" || (amountMatches && currencyMatches);
+
+  if (!referenceMatches || !successfulPaymentDetailsMatch) {
     const { error: mismatchError } = await supabase
       .from("payments")
       .update({ amount_mismatch: true })
@@ -391,8 +429,11 @@ async function processMayaWebhookEvent(event) {
       paymentId,
       referenceMatches,
       amountMatches,
+      currencyMatches,
+      verifiedCurrency,
       verifiedAmount,
-      expected: payment.amount_centavos
+      expected: payment.amount_centavos,
+      expectedCurrency: payment.currency
     });
 
     const { error: eventError } = await supabase.from("webhook_events")
@@ -418,21 +459,35 @@ async function processMayaWebhookEvent(event) {
       .eq("id", payment.id);
     if (updatePaymentError) throw updatePaymentError;
   } else {
-    const targetStatus = status === "PAYMENT_EXPIRED" ? "expired" : "cancelled";
-    const { data: failedOrder, error: failOrderError } = await supabase.rpc(
-      "mark_online_order_payment_failed",
-      { p_order_id: payment.order_id, p_target_status: targetStatus }
-    );
-    if (failOrderError) throw failOrderError;
+    const localStatus = status === "PAYMENT_EXPIRED" ? "expired" : "failed";
+    const { error: updatePaymentError } = await supabase
+      .from("payments")
+      .update({ status: localStatus, amount_mismatch: false })
+      .eq("id", payment.id);
+    if (updatePaymentError) throw updatePaymentError;
 
-    // A late failure notification must never downgrade an already-paid order.
-    if (failedOrder?.status !== "paid") {
-      const localStatus = status === "PAYMENT_EXPIRED" ? "expired" : "failed";
-      const { error: updatePaymentError } = await supabase
-        .from("payments")
-        .update({ status: localStatus, amount_mismatch: false })
-        .eq("id", payment.id);
-      if (updatePaymentError) throw updatePaymentError;
+    // Do not cancel the order while another Maya attempt for the same order
+    // is still pending. A late failure from an older attempt must not invalidate
+    // a newer checkout that may still complete successfully.
+    const { data: otherAttempts, error: attemptsError } = await supabase
+      .from("payments")
+      .select("id,status")
+      .eq("order_id", payment.order_id)
+      .eq("provider", "maya")
+      .neq("id", payment.id);
+    if (attemptsError) throw attemptsError;
+
+    const hasUnresolvedAttempt = (otherAttempts || []).some(
+      (attempt) => ["pending", "processing"].includes(String(attempt.status || "").toLowerCase())
+    );
+
+    if (!hasUnresolvedAttempt) {
+      const targetStatus = status === "PAYMENT_EXPIRED" ? "expired" : "cancelled";
+      const { error: failOrderError } = await supabase.rpc(
+        "mark_online_order_payment_failed",
+        { p_order_id: payment.order_id, p_target_status: targetStatus }
+      );
+      if (failOrderError) throw failOrderError;
     }
   }
 
@@ -506,6 +561,119 @@ export function startMayaWebhookWorker() {
   const timer = setInterval(() => void processPendingMayaWebhooks(), 15000);
   timer.unref?.();
 }
+
+export const refreshMayaPaymentStatus = async (req, res) => {
+  const { data: order, error: orderError } = await supabase
+    .from("orders")
+    .select("id,status,sales_channel,expires_at")
+    .eq("id", req.params.orderId)
+    .eq("user_id", req.user.id)
+    .maybeSingle();
+
+  if (orderError) throw new AppError(500, "Could not retrieve your order.");
+  if (!order) throw new AppError(404, "Order not found.");
+  if (order.sales_channel !== "online") {
+    throw new AppError(400, "Only online orders can use Maya payment verification.");
+  }
+
+  if (order.status !== "pending_payment") {
+    return res.json({
+      success: true,
+      data: { order_status: order.status, verification_queued: false }
+    });
+  }
+
+  const { data: payments, error: paymentError } = await supabase
+    .from("payments")
+    .select("id,provider_ref,status,amount_centavos,currency,created_at")
+    .eq("order_id", order.id)
+    .eq("provider", "maya")
+    .order("created_at", { ascending: false });
+
+  if (paymentError) throw new AppError(500, "Could not retrieve your Maya payments.");
+  if (!payments?.length) {
+    return res.json({
+      success: true,
+      data: { order_status: order.status, maya_status: "PENDING_PAYMENT", verification_queued: false }
+    });
+  }
+
+  // Inspect every recorded Maya attempt, not only the newest one. An older
+  // attempt can still be the one Maya successfully captured.
+  const verifiedAttempts = [];
+  for (const payment of payments) {
+    if (!payment.provider_ref || !["pending", "processing"].includes(String(payment.status || "").toLowerCase())) {
+      continue;
+    }
+
+    try {
+      const verified = await mayaRequest(
+        `/payments/v1/payments/${encodeURIComponent(payment.provider_ref)}`,
+        env.MAYA_SECRET_KEY,
+        { method: "GET" }
+      );
+      const mayaStatus = verified.paymentStatus || verified.status;
+      if (MAYA_PAYMENT_STATUSES.has(mayaStatus)) {
+        verifiedAttempts.push({ payment, verified, mayaStatus });
+      }
+    } catch (verificationError) {
+      console.error("Maya payment lookup failed:", {
+        orderId: order.id,
+        paymentId: payment.provider_ref,
+        message: verificationError?.message
+      });
+    }
+  }
+
+  // Success takes precedence over stale failure/expiry events from sibling
+  // attempts. Queue only the successful attempt so it cannot be downgraded.
+  const successfulAttempt = verifiedAttempts.find((attempt) => attempt.mayaStatus === "PAYMENT_SUCCESS");
+  let selectedAttempts = successfulAttempt
+    ? [successfulAttempt]
+    : verifiedAttempts;
+
+  if (!successfulAttempt) {
+    const hasUnresolvedAttempt = payments.some((payment) => {
+      if (!payment.provider_ref) return false;
+      const wasVerified = verifiedAttempts.some((attempt) => attempt.payment.id === payment.id);
+      return !wasVerified && ["pending", "processing"].includes(String(payment.status || "").toLowerCase());
+    });
+    if (hasUnresolvedAttempt) selectedAttempts = [];
+  }
+
+  for (const attempt of selectedAttempts) {
+    const { payment, verified, mayaStatus } = attempt;
+    const verifiedEvent = { ...verified, id: payment.provider_ref };
+    const { error: queueError } = await supabase
+      .from("webhook_events")
+      .upsert(
+        {
+          provider: "maya",
+          event_id: `${payment.provider_ref}:${mayaStatus}`,
+          event_type: mayaStatus,
+          payload: verifiedEvent
+        },
+        { onConflict: "provider,event_id", ignoreDuplicates: true }
+      );
+
+    if (queueError) {
+      console.error("Could not queue verified Maya status:", queueError.message);
+      throw new AppError(503, "Maya confirmed a result, but it could not be queued safely. Please refresh again.");
+    }
+  }
+
+  if (selectedAttempts.length) void processPendingMayaWebhooks();
+
+  return res.json({
+    success: true,
+    data: {
+      order_status: order.status,
+      maya_status: successfulAttempt?.mayaStatus || selectedAttempts[0]?.mayaStatus || "PENDING",
+      attempts_checked: payments.length,
+      verification_queued: selectedAttempts.length > 0
+    }
+  });
+};
 
 export const handleMayaWebhook = async (req, res) => {
   const incoming = req.body || {};
