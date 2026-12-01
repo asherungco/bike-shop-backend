@@ -1,4 +1,3 @@
-
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -16,6 +15,11 @@ import aiRoutes from "./routes/aiRoutes.js";
 import { notFound, errorHandler } from "./middleware/errorHandler.js";
 
 const app = express();
+
+// Render runs the app behind one trusted proxy. This lets Express resolve
+// the original client IP correctly for rate limiting and removes
+// ERR_ERL_UNEXPECTED_X_FORWARDED_FOR warnings.
+app.set("trust proxy", 1);
 
 app.use(helmet());
 
