@@ -366,7 +366,7 @@ async function processMayaWebhookEvent(event) {
 
   const { data: payment, error: paymentError } = await supabase
     .from("payments")
-    .select("id, order_id, amount_centavos, status")
+    .select("id, order_id, amount_centavos, currency, status")
     .eq("provider", "maya")
     .eq("provider_ref", paymentId)
     .maybeSingle();
@@ -379,8 +379,12 @@ async function processMayaWebhookEvent(event) {
   const amountMatches =
     Number.isFinite(verifiedAmount) &&
     verifiedAmount === Number(payment.amount_centavos);
+  const verifiedCurrency = verified.totalAmount?.currency || verified.currency;
+  const currencyMatches =
+    verifiedCurrency === payment.currency &&
+    payment.currency === "PHP";
 
-  if (!referenceMatches || !amountMatches) {
+  if (!referenceMatches || !amountMatches || !currencyMatches) {
     const { error: mismatchError } = await supabase
       .from("payments")
       .update({ amount_mismatch: true })
@@ -391,8 +395,11 @@ async function processMayaWebhookEvent(event) {
       paymentId,
       referenceMatches,
       amountMatches,
+      currencyMatches,
+      verifiedCurrency,
       verifiedAmount,
-      expected: payment.amount_centavos
+      expected: payment.amount_centavos,
+      expectedCurrency: payment.currency
     });
 
     const { error: eventError } = await supabase.from("webhook_events")
@@ -506,6 +513,87 @@ export function startMayaWebhookWorker() {
   const timer = setInterval(() => void processPendingMayaWebhooks(), 15000);
   timer.unref?.();
 }
+
+export const refreshMayaPaymentStatus = async (req, res) => {
+  const { data: order, error: orderError } = await supabase
+    .from("orders")
+    .select("id,status,sales_channel")
+    .eq("id", req.params.orderId)
+    .eq("user_id", req.user.id)
+    .maybeSingle();
+
+  if (orderError) throw new AppError(500, "Could not retrieve your order.");
+  if (!order) throw new AppError(404, "Order not found.");
+  if (order.sales_channel !== "online") {
+    throw new AppError(400, "Only online orders can use Maya payment verification.");
+  }
+
+  if (order.status !== "pending_payment") {
+    return res.json({
+      success: true,
+      data: { order_status: order.status, verification_queued: false }
+    });
+  }
+
+  const { data: payment, error: paymentError } = await supabase
+    .from("payments")
+    .select("id,provider_ref,status,amount_centavos,currency")
+    .eq("order_id", order.id)
+    .eq("provider", "maya")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (paymentError) throw new AppError(500, "Could not retrieve your Maya payment.");
+  if (!payment?.provider_ref) {
+    return res.json({
+      success: true,
+      data: { order_status: order.status, maya_status: "PENDING_PAYMENT", verification_queued: false }
+    });
+  }
+
+  // This is a server-to-server lookup using the secret key. Redirect query
+  // parameters and browser-submitted payment statuses are never trusted.
+  const verified = await mayaRequest(
+    `/payments/v1/payments/${encodeURIComponent(payment.provider_ref)}`,
+    env.MAYA_SECRET_KEY,
+    { method: "GET" }
+  );
+  const mayaStatus = verified.paymentStatus || verified.status;
+
+  if (MAYA_PAYMENT_STATUSES.has(mayaStatus)) {
+    const verifiedEvent = { ...verified, id: payment.provider_ref };
+    const { error: queueError } = await supabase
+      .from("webhook_events")
+      .upsert(
+        {
+          provider: "maya",
+          event_id: `${payment.provider_ref}:${mayaStatus}`,
+          event_type: mayaStatus,
+          payload: verifiedEvent
+        },
+        { onConflict: "provider,event_id", ignoreDuplicates: true }
+      );
+
+    if (queueError) {
+      console.error("Could not queue verified Maya status:", queueError.message);
+      throw new AppError(503, "Maya confirmed a result, but it could not be queued safely. Please refresh again.");
+    }
+
+    // Reuse the exact webhook verification/finalization path. The worker
+    // retrieves Maya's record again and checks reference, amount, and currency.
+    void processPendingMayaWebhooks();
+  }
+
+  return res.json({
+    success: true,
+    data: {
+      order_status: order.status,
+      maya_status: mayaStatus || "UNKNOWN",
+      verification_queued: MAYA_PAYMENT_STATUSES.has(mayaStatus)
+    }
+  });
+};
 
 export const handleMayaWebhook = async (req, res) => {
   const incoming = req.body || {};
