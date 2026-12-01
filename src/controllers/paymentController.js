@@ -384,7 +384,10 @@ async function processMayaWebhookEvent(event) {
     verifiedCurrency === payment.currency &&
     payment.currency === "PHP";
 
-  if (!referenceMatches || !amountMatches || !currencyMatches) {
+  const successfulPaymentDetailsMatch =
+    status !== "PAYMENT_SUCCESS" || (amountMatches && currencyMatches);
+
+  if (!referenceMatches || !successfulPaymentDetailsMatch) {
     const { error: mismatchError } = await supabase
       .from("payments")
       .update({ amount_mismatch: true })
